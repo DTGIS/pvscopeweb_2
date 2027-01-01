@@ -54,11 +54,23 @@
         <option value="2.5_Petits_fruits">2.5 Petits fruits</option>
       </optgroup>
     </select>
+    <label>Year</label>
+    <select id="yearFilter">
+      <option value="all">All Years</option>
+      <option value="2023">2023</option>
+      <option value="2022">2022</option>
+      <option value="2021">2021</option>
+      <option value="2020">2020</option>
+      <option value="2019">2019</option>
+      <option value="2018">2018</option>
+      <option value="2017">2017</option>
+      <option value="2016">2016</option>
+    </select>
     <label>Min Area (ha)</label>
     <input type="number" id="minArea" value="2" min="0" step="0.5" />
     <label>Review Status</label>
     <select id="statusFilter">
-      <option value="all">All Statuses</option>
+      <option value="all" selected>All Statuses</option>
       <option value="None">Unmarked</option>
       <option value="Under review">Under review</option>
       <option value="Selected">Selected</option>
@@ -85,6 +97,10 @@
     let selDept = "", selComm = "";
     let statuses = JSON.parse(localStorage.getItem('pvscope_statuses') || '{}');
 
+    function cleanDepCode(code) {
+      return String(code || '').replace(/^FR/i, '').trim();
+    }
+
     function setParcelStatus(id, val) {
       if (val === 'None') delete statuses[id]; else statuses[id] = val;
       localStorage.setItem('pvscope_statuses', JSON.stringify(statuses));
@@ -100,8 +116,9 @@
       const dl = document.getElementById('communeList');
       dl.innerHTML = '';
       if (!commData) return;
-      const list = selDept
-        ? commData.features.filter(f => String(f.properties.dep_code) === selDept)
+      const cDep = cleanDepCode(selDept);
+      const list = cDep
+        ? commData.features.filter(f => cleanDepCode(f.properties.dep_code) === cDep)
         : commData.features;
       list.slice(0, 5000).forEach(f => {
         const o = document.createElement('option');
@@ -112,8 +129,11 @@
 
     function updateBoundary() {
       if (bLayer) { map.removeLayer(bLayer); bLayer = null; }
-      let feat = selComm && commData ? commData.features.find(f => String(f.properties.commune_code) === selComm)
-               : selDept && deptData ? deptData.features.find(f => String(f.properties.dep_code) === selDept) : null;
+      let feat = selComm && commData
+        ? commData.features.find(f => String(f.properties.commune_code) === selComm)
+        : selDept && deptData
+          ? deptData.features.find(f => String(f.properties.dep_code) === selDept)
+          : null;
       if (feat) {
         bLayer = L.geoJSON(feat, {
           renderer: canvas,
@@ -126,14 +146,17 @@
     function getFiltered() {
       if (!rawData) return [];
       const cat = document.getElementById('catFilter').value;
+      const yr = document.getElementById('yearFilter').value;
       const minA = parseFloat(document.getElementById('minArea').value) || 0;
       const stF = document.getElementById('statusFilter').value;
+      const cSelDept = cleanDepCode(selDept);
       return rawData.features.filter(f => {
         const p = f.properties;
         const st = statuses[p.ID_PARCEL] || 'None';
         if (selComm && String(p.commune_code) !== selComm) return false;
-        if (!selComm && selDept && String(p.dep_code) !== selDept) return false;
+        if (!selComm && cSelDept && cleanDepCode(p.dep_code) !== cSelDept) return false;
         if (cat !== 'all' && p.sub_group !== cat) return false;
+        if (yr !== 'all' && String(p.year) !== yr) return false;
         if (parseFloat(p.SURF_PARC) < minA) return false;
         if (stF !== 'all' && st !== stF) return false;
         return true;
@@ -170,20 +193,21 @@
     }
 
     function loadDeptParcels(depCode) {
-      if (!depCode) {
+      const cleanCode = cleanDepCode(depCode);
+      if (!cleanCode) {
         rawData = null;
         if (parcelLayer) { map.removeLayer(parcelLayer); parcelLayer = null; }
         document.getElementById('statsBox').innerHTML = 'Select a Department to view parcels';
         return;
       }
-      document.getElementById('statsBox').innerHTML = 'Loading Dept ' + depCode + '...';
-      fetch('data/parcels_by_dep/' + depCode + '.geojson')
-        .then(r => r.json())
+      document.getElementById('statsBox').innerHTML = 'Loading Dept ' + cleanCode + '...';
+      fetch('data/parcels_by_dep/' + cleanCode + '.geojson')
+        .then(r => { if (!r.ok) throw new Error('Not found'); return r.json(); })
         .then(d => { rawData = d; render(true); })
         .catch(() => {
           rawData = null;
           if (parcelLayer) { map.removeLayer(parcelLayer); parcelLayer = null; }
-          document.getElementById('statsBox').innerHTML = 'No parcels for Dept ' + depCode;
+          document.getElementById('statsBox').innerHTML = 'No parcels for Dept ' + cleanCode;
         });
     }
 
@@ -197,7 +221,7 @@
         d.features.sort((a, b) => a.properties.dep_name.localeCompare(b.properties.dep_name)).forEach(f => {
           const o = document.createElement('option');
           o.value = f.properties.dep_code;
-          o.textContent = `${f.properties.dep_name} (${f.properties.dep_code})`;
+          o.textContent = `${f.properties.dep_name} (${cleanDepCode(f.properties.dep_code)})`;
           s.appendChild(o);
         });
       }
@@ -236,7 +260,7 @@
       loadDeptParcels("");
     });
 
-    ['catFilter', 'minArea', 'statusFilter'].forEach(id => {
+    ['catFilter', 'yearFilter', 'minArea', 'statusFilter'].forEach(id => {
       document.getElementById(id).addEventListener('input', () => render(false));
     });
 
