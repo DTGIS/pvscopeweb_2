@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PVSCOPE – AgriPV Target Parcels</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { height: 100%; margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+    .panel {
+      position: absolute; top: 12px; right: 12px; z-index: 1000;
+      background: rgba(255,255,255,0.96); padding: 14px; border-radius: 10px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.2); max-height: 88vh; overflow-y: auto;
+      width: 280px; font-size: 13px; color: #1e293b;
+    }
+    .panel h3 { margin: 10px 0 6px; font-size: 12px; text-transform: uppercase; color: #475569; }
+    .panel h3:first-child { margin-top: 0; }
+    .panel label { display: block; margin: 4px 0 2px; font-weight: 500; }
+    .panel select, .panel input { width: 100%; box-sizing: border-box; padding: 6px; margin-bottom: 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; }
+    .stats { background: #f1f5f9; padding: 8px; border-radius: 6px; font-size: 12px; margin-bottom: 8px; }
+    .btn { width: 100%; padding: 7px; background: #0f172a; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 12px; margin-top: 4px; }
+    .btn-light { background: #e2e8f0; color: #0f172a; }
+    .btn-green { background: #16a34a; color: #fff; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="panel">
+    <h3>PVSCOPE – AgriPV Explorer</h3>
+    <div class="stats" id="statsBox">Loading parcels...</div>
+
+    <h3>Location</h3>
+    <label>Department</label>
+    <select id="deptSelect"><option value="">-- All Departments --</option></select>
+    <label>Municipality (Commune)</label>
+    <input type="text" id="communeInput" list="communeList" placeholder="Search name or code..." />
+    <datalist id="communeList"></datalist>
+    <button class="btn btn-light" id="clearLocBtn">Reset Location</button>
+
+    <h3>Filters</h3>
+    <label>Category</label>
+    <select id="catFilter">
+      <option value="all">All Categories</option>
+      <optgroup label="1. Production à relancer">
+        <option value="1.1_RPG_Sortie">1.1 RPG-Sortie</option>
+        <option value="1.2_Vigne_arrachee">1.2 Vigne arrachée</option>
+        <option value="1.3_Jachere_longue">1.3 Jachère longue (≥6y)</option>
+      </optgroup>
+      <optgroup label="2. Production à accompagner">
+        <option value="2.1_Prairie">2.1 Prairie (PPH, PTR)</option>
+        <option value="2.2_Parcours">2.2 Parcours (SPH, SPL)</option>
+        <option value="2.3_Vignes">2.3 Vignes (VRC)</option>
+        <option value="2.4_Vergers">2.4 Vergers</option>
+        <option value="2.5_Petits_fruits">2.5 Petits fruits</option>
+      </optgroup>
+    </select>
+    <label>Min Area (ha)</label>
+    <input type="number" id="minArea" value="2" min="0" step="0.5" />
+    <label>Review Status</label>
+    <select id="statusFilter">
+      <option value="all">All Statuses</option>
+      <option value="None">Unmarked</option>
+      <option value="Under review">Under review</option>
+      <option value="Selected">Selected</option>
+      <option value="Discarded">Discarded</option>
+    </select>
+
+    <button class="btn" id="fitBtn">Zoom to Filtered</button>
+    <button class="btn btn-green" id="exportBtn">Export Tracking CSV</button>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const canvas = L.canvas({ padding: 0.5 });
+    const map = L.map('map', { preferCanvas: true }).setView([44.875, -0.55], 8);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: '&copy; Esri' }).addTo(map);
+
+    const COLORS = {
+      '1.1_RPG_Sortie': '#ef4444', '1.2_Vigne_arrachee': '#f97316', '1.3_Jachere_longue': '#eab308',
+      '2.1_Prairie': '#22c55e', '2.2_Parcours': '#14b8a6', '2.3_Vignes': '#8b5cf6',
+      '2.4_Vergers': '#ec4899', '2.5_Petits_fruits': '#3b82f6'
+    };
+
+    let rawData = null, parcelLayer = null, deptData = null, commData = null, bLayer = null;
+    let selDept = "", selComm = "";
+    let statuses = JSON.parse(localStorage.getItem('pvscope_statuses') || '{}');
+
+    function setParcelStatus(id, val) {
+      if (val === 'None') delete statuses[id]; else statuses[id] = val;
+      localStorage.setItem('pvscope_statuses', JSON.stringify(statuses));
+      render(false);
+    }
+
+    function extractCode(v) { const m = v.match(/\(([^)]+)\)$/); return m ? m[1].trim() : ""; }
+
+    function populateCommunes() {
+      const dl = document.getElementById('communeList'); dl.innerHTML = '';
+      if (!commData) return;
+      const list = selDept ? commData.features.filter(f => String(f.properties.dep_code) === selDept) : commData.features;
+      list.slice(0, 5000).forEach(f => {
+        const o = document.createElement('option');
+        o.value = `${f.properties.commune_name} (${f.properties.commune_code})`;
+        dl.appendChild(o);
+      });
+    }
+
+    function updateBoundary() {
+      if (bLayer) { map.removeLayer(bLayer); bLayer = null; }
+      let feat = selComm && commData ? commData.features.find(f => String(f.properties.commune_code) === selComm)
+               : selDept && deptData ? deptData.features.find(f => String(f.properties.dep_code) === selDept) : null;
+      if (feat) {
+        bLayer = L.geoJSON(feat, { renderer: canvas, style: { color: '#38bdf8', weight: 2.5, fillOpacity: 0, dashArray: '6 4' } }).addTo(map);
+        map.fitBounds(bLayer.getBounds(), { padding: [20, 20] });
+      }
+    }
+
+    function getFiltered() {
+      if (!rawData) return [];
+      const cat = document.getElementById('catFilter').value;
+      const minA = parseFloat(document.getElementById('minArea').value) || 0;
+      const stF = document.getElementById('statusFilter').value;
+      return rawData.features.filter(f => {
+        const p = f.properties;
+        const st = statuses[p.ID_PARCEL] || 'None';
+        if (selComm && String(p.commune_code) !== selComm) return false;
+        if (!selComm && selDept && String(p.dep_code) !== selDept) return false;
+        if (cat !== 'all' && p.sub_group !== cat) return false;
+        if (parseFloat(p.SURF_PARC) < minA) return false;
+        if (stF !== 'all' && st !== stF) return false;
+        return true;
+      });
+    }
+
+    function render(fit = false) {
+      if (parcelLayer) map.removeLayer(parcelLayer);
+      const feats = getFiltered();
+      const ha = feats.reduce((s, f) => s + (parseFloat(f.properties.SURF_PARC) || 0), 0);
+      document.getElementById('statsBox').innerHTML = `<b>${feats.length}</b> parcels | <b>${ha.toFixed(1)}</b> ha`;
+      parcelLayer = L.geoJSON({ type: 'FeatureCollection', features: feats }, {
+        renderer: canvas,
+        style: f => {
+          const c = COLORS[f.properties.sub_group] || '#eab308';
+          return { color: c, weight: 1.2, fillColor: c, fillOpacity: 0.55 };
+        },
+        onEachFeature: (f, lyr) => {
+          const p = f.properties;
+          const curSt = statuses[p.ID_PARCEL] || 'None';
+          lyr.bindPopup(
+            `<b>Parcel ${p.ID_PARCEL}</b><br>Group: <b>${p.sub_group}</b><br>Code: ${p.CODE_CULTU} (${p.year})<br>Area: <b>${p.SURF_PARC} ha</b><br>` +
+            `Dept: ${p.dep_code} | Commune: ${p.commune_code}<br><br>` +
+            `<label>Status: <select onchange="setParcelStatus('${p.ID_PARCEL}', this.value)">` +
+            `<option value="None" ${curSt==='None'?'selected':''}>Unmarked</option>` +
+            `<option value="Under review" ${curSt==='Under review'?'selected':''}>Under review</option>` +
+            `<option value="Selected" ${curSt==='Selected'?'selected':''}>Selected</option>` +
+            `<option value="Discarded" ${curSt==='Discarded'?'selected':''}>Discarded</option>` +
+            `</select></label>`
+          );
+        }
+      }).addTo(map);
+      if (fit && feats.length > 0) map.fitBounds(parcelLayer.getBounds(), { padding: [20, 20] });
+    }
+
+    Promise.all([
+      fetch('data/departments.geojson').then(r => r.json()).catch(() => null),
+      fetch('data/communes.geojson').then(r => r.json()).catch(() => null)
+    ]).then(([d, c]) => {
+      deptData = d; commData = c;
+      if (d) {
+        const s = document.getElementById('deptSelect');
+        d.features.sort((a,b) => a.properties.dep_name.localeCompare(b.properties.dep_name)).forEach(f => {
+          const o = document.createElement('option'); o.value = f.properties.dep_code;
+          o.textContent = `${f.properties.dep_name} (${f.properties.dep_code})`; s.appendChild(o);
+        });
+      }
+      populateCommunes();
+    });
+
+    // Load riêng từng tỉnh khi chọn để siêu nhẹ (<15MB/file)
+    function loadDeptParcels(depCode) {
+      if (!depCode) {
+        if (parcelLayer) map.removeLayer(parcelLayer);
+        document.getElementById('statsBox').innerHTML = 'Select a Department to view parcels';
+        return;
+      }
+      document.getElementById('statsBox').innerHTML = 'Loading Dept ' + depCode + '...';
+      fetch('data/parcels_by_dep/' + depCode + '.geojson')
+        .then(r => r.json())
+        .then(d => { rawData = d; render(true); })
+        .catch(() => { document.getElementById('statsBox').innerHTML = 'No parcels for Dept ' + depCode; });
+    }
+    document.getElementById('statsBox').innerHTML = 'Select a Department to view parcels';
+
+    document.getElementById('deptSelect').addEventListener('change', e => {
+      selDept = e.target.value; selComm = ""; document.getElementById('communeInput').value = "";
+      populateCommunes(); updateBoundary(); loadDeptParcels(selDept);
+    });
+    document.getElementById('communeInput').addEventListener('input', e => {
+      const code = extractCode(e.target.value);
+      if (code && commData && commData.features.some(f => String(f.properties.commune_code) === code)) {
+        selComm = code; updateBoundary(); render(false);
+      } else if (!e.target.value.trim()) { selComm = ""; updateBoundary(); render(false); }
+    });
+    document.getElementById('clearLocBtn').addEventListener('click', () => {
+      selDept = ""; selComm = ""; document.getElementById('deptSelect').value = ""; document.getElementById('communeInput').value = "";
+      populateCommunes(); updateBoundary(); render(true);
+    });
+    ['catFilter', 'minArea', 'statusFilter'].forEach(id => document.getElementById(id).addEventListener('input', () => render(false)));
+    document.getElementById('fitBtn').addEventListener('click', () => render(true));
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      const rows = [['ID_PARCEL', 'Status']];
+      Object.entries(statuses).forEach(([k, v]) => rows.push([k, v]));
+      const csv = rows.map(r => r.join(',')).join('
+');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = 'pvscope_tracking.csv'; a.click();
+    });
+  </script>
+</body>
+</html>
