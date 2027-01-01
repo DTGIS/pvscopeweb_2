@@ -1,0 +1,9 @@
+{
+"type": "FeatureCollection",
+"name": "15",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"xy_coordinate_resolution": 0.0001,
+"features": [
+{ "type": "Feature", "properties": { "ID_PARCEL": "1214977", "year": 2017, "main_group": "1_Relancer", "sub_group": "1.1_RPG_Sortie", "CODE_CULTU": "J6P", "SURF_PARC": 3.35, "dep_code": "15", "commune_code": "15119" }, "geometry": { "type": "Polygon", "coordinates": [ [ [ 3.1796, 45.2404 ], [ 3.1781, 45.2402 ], [ 3.1774, 45.239 ], [ 3.1761, 45.2399 ], [ 3.1764, 45.2408 ], [ 3.1793, 45.241 ], [ 3.1796, 45.2404 ] ] ] } }
+]
+}
