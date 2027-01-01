@@ -27,7 +27,7 @@
   <div id="map"></div>
   <div class="panel">
     <h3>PVSCOPE – AgriPV Explorer</h3>
-    <div class="stats" id="statsBox">Loading parcels...</div>
+    <div class="stats" id="statsBox">Select a Department to view parcels</div>
 
     <h3>Location</h3>
     <label>Department</label>
@@ -91,12 +91,18 @@
       render(false);
     }
 
-    function extractCode(v) { const m = v.match(/\(([^)]+)\)$/); return m ? m[1].trim() : ""; }
+    function extractCode(v) {
+      const m = v.match(/\(([^)]+)\)$/);
+      return m ? m[1].trim() : "";
+    }
 
     function populateCommunes() {
-      const dl = document.getElementById('communeList'); dl.innerHTML = '';
+      const dl = document.getElementById('communeList');
+      dl.innerHTML = '';
       if (!commData) return;
-      const list = selDept ? commData.features.filter(f => String(f.properties.dep_code) === selDept) : commData.features;
+      const list = selDept
+        ? commData.features.filter(f => String(f.properties.dep_code) === selDept)
+        : commData.features;
       list.slice(0, 5000).forEach(f => {
         const o = document.createElement('option');
         o.value = `${f.properties.commune_name} (${f.properties.commune_code})`;
@@ -109,7 +115,10 @@
       let feat = selComm && commData ? commData.features.find(f => String(f.properties.commune_code) === selComm)
                : selDept && deptData ? deptData.features.find(f => String(f.properties.dep_code) === selDept) : null;
       if (feat) {
-        bLayer = L.geoJSON(feat, { renderer: canvas, style: { color: '#38bdf8', weight: 2.5, fillOpacity: 0, dashArray: '6 4' } }).addTo(map);
+        bLayer = L.geoJSON(feat, {
+          renderer: canvas,
+          style: { color: '#38bdf8', weight: 2.5, fillOpacity: 0, dashArray: '6 4' }
+        }).addTo(map);
         map.fitBounds(bLayer.getBounds(), { padding: [20, 20] });
       }
     }
@@ -149,15 +158,33 @@
             `<b>Parcel ${p.ID_PARCEL}</b><br>Group: <b>${p.sub_group}</b><br>Code: ${p.CODE_CULTU} (${p.year})<br>Area: <b>${p.SURF_PARC} ha</b><br>` +
             `Dept: ${p.dep_code} | Commune: ${p.commune_code}<br><br>` +
             `<label>Status: <select onchange="setParcelStatus('${p.ID_PARCEL}', this.value)">` +
-            `<option value="None" ${curSt==='None'?'selected':''}>Unmarked</option>` +
-            `<option value="Under review" ${curSt==='Under review'?'selected':''}>Under review</option>` +
-            `<option value="Selected" ${curSt==='Selected'?'selected':''}>Selected</option>` +
-            `<option value="Discarded" ${curSt==='Discarded'?'selected':''}>Discarded</option>` +
+            `<option value="None" ${curSt === 'None' ? 'selected' : ''}>Unmarked</option>` +
+            `<option value="Under review" ${curSt === 'Under review' ? 'selected' : ''}>Under review</option>` +
+            `<option value="Selected" ${curSt === 'Selected' ? 'selected' : ''}>Selected</option>` +
+            `<option value="Discarded" ${curSt === 'Discarded' ? 'selected' : ''}>Discarded</option>` +
             `</select></label>`
           );
         }
       }).addTo(map);
       if (fit && feats.length > 0) map.fitBounds(parcelLayer.getBounds(), { padding: [20, 20] });
+    }
+
+    function loadDeptParcels(depCode) {
+      if (!depCode) {
+        rawData = null;
+        if (parcelLayer) { map.removeLayer(parcelLayer); parcelLayer = null; }
+        document.getElementById('statsBox').innerHTML = 'Select a Department to view parcels';
+        return;
+      }
+      document.getElementById('statsBox').innerHTML = 'Loading Dept ' + depCode + '...';
+      fetch('data/parcels_by_dep/' + depCode + '.geojson')
+        .then(r => r.json())
+        .then(d => { rawData = d; render(true); })
+        .catch(() => {
+          rawData = null;
+          if (parcelLayer) { map.removeLayer(parcelLayer); parcelLayer = null; }
+          document.getElementById('statsBox').innerHTML = 'No parcels for Dept ' + depCode;
+        });
     }
 
     Promise.all([
@@ -167,53 +194,62 @@
       deptData = d; commData = c;
       if (d) {
         const s = document.getElementById('deptSelect');
-        d.features.sort((a,b) => a.properties.dep_name.localeCompare(b.properties.dep_name)).forEach(f => {
-          const o = document.createElement('option'); o.value = f.properties.dep_code;
-          o.textContent = `${f.properties.dep_name} (${f.properties.dep_code})`; s.appendChild(o);
+        d.features.sort((a, b) => a.properties.dep_name.localeCompare(b.properties.dep_name)).forEach(f => {
+          const o = document.createElement('option');
+          o.value = f.properties.dep_code;
+          o.textContent = `${f.properties.dep_name} (${f.properties.dep_code})`;
+          s.appendChild(o);
         });
       }
       populateCommunes();
     });
 
-    // Load riêng từng tỉnh khi chọn để siêu nhẹ (<15MB/file)
-    function loadDeptParcels(depCode) {
-      if (!depCode) {
-        if (parcelLayer) map.removeLayer(parcelLayer);
-        document.getElementById('statsBox').innerHTML = 'Select a Department to view parcels';
-        return;
-      }
-      document.getElementById('statsBox').innerHTML = 'Loading Dept ' + depCode + '...';
-      fetch('data/parcels_by_dep/' + depCode + '.geojson')
-        .then(r => r.json())
-        .then(d => { rawData = d; render(true); })
-        .catch(() => { document.getElementById('statsBox').innerHTML = 'No parcels for Dept ' + depCode; });
-    }
-    document.getElementById('statsBox').innerHTML = 'Select a Department to view parcels';
-
     document.getElementById('deptSelect').addEventListener('change', e => {
-      selDept = e.target.value; selComm = ""; document.getElementById('communeInput').value = "";
-      populateCommunes(); updateBoundary(); loadDeptParcels(selDept);
+      selDept = e.target.value;
+      selComm = "";
+      document.getElementById('communeInput').value = "";
+      populateCommunes();
+      updateBoundary();
+      loadDeptParcels(selDept);
     });
+
     document.getElementById('communeInput').addEventListener('input', e => {
       const code = extractCode(e.target.value);
       if (code && commData && commData.features.some(f => String(f.properties.commune_code) === code)) {
-        selComm = code; updateBoundary(); render(false);
-      } else if (!e.target.value.trim()) { selComm = ""; updateBoundary(); render(false); }
+        selComm = code;
+        updateBoundary();
+        render(false);
+      } else if (!e.target.value.trim()) {
+        selComm = "";
+        updateBoundary();
+        render(false);
+      }
     });
+
     document.getElementById('clearLocBtn').addEventListener('click', () => {
-      selDept = ""; selComm = ""; document.getElementById('deptSelect').value = ""; document.getElementById('communeInput').value = "";
-      populateCommunes(); updateBoundary(); render(true);
+      selDept = "";
+      selComm = "";
+      document.getElementById('deptSelect').value = "";
+      document.getElementById('communeInput').value = "";
+      populateCommunes();
+      updateBoundary();
+      loadDeptParcels("");
     });
-    ['catFilter', 'minArea', 'statusFilter'].forEach(id => document.getElementById(id).addEventListener('input', () => render(false)));
+
+    ['catFilter', 'minArea', 'statusFilter'].forEach(id => {
+      document.getElementById(id).addEventListener('input', () => render(false));
+    });
+
     document.getElementById('fitBtn').addEventListener('click', () => render(true));
+
     document.getElementById('exportBtn').addEventListener('click', () => {
       const rows = [['ID_PARCEL', 'Status']];
       Object.entries(statuses).forEach(([k, v]) => rows.push([k, v]));
-      const csv = rows.map(r => r.join(',')).join('
-');
+      const csv = rows.map(r => r.join(',')).join(String.fromCharCode(10));
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-      a.download = 'pvscope_tracking.csv'; a.click();
+      a.download = 'pvscope_tracking.csv';
+      a.click();
     });
   </script>
 </body>
